@@ -1,26 +1,21 @@
 # Imports
 import scanpy as sc #type: ignore silences pylance warning
+import pandas as pd
+import numpy as np
 import argparse
 from anndata import AnnData #type: ignore silences pylance warning
 import gc
 
 # Filter the merged adata object based on QC metrics and doublet scores
-def filter_adata(adata: AnnData, pct_counts_mt_max: int, doublet_score_max: float, total_counts_limits: list, n_genes_by_counts_limits: list) -> AnnData:
+def filter_adata(adata: AnnData, qc_metrics: list, qc_thresholds: list) -> AnnData:
     """
-    Filter the merged adata object based on QC metrics and doublet scores.
-     - Filters:
-        - pct_counts_mt <= 10
-        - doublet_score < 0.2
-        - total_counts between 100 and 100000
-        - n_genes_by_counts between 100 and 10000
+    Filter the merged adata object based on QC metrics
      - Uses backed mode to read the data in chunks and apply filters without loading the entire dataset into memory at once
      
     Args:
         adata: AnnData object to filter
-        pct_counts_mt_max: Maximum percentage of mitochondrial gene counts allowed per cell
-        doublet_score_max: Maximum doublet detection score threshold
-        total_counts_limits: Minimum and maximum total UMI (unique molecular identifier) counts per cell
-        n_genes_by_counts_limits: Minimum and maximum number of genes detected per cell (genes with at least one count)
+        qc_metrics: List of QC metrics to filter on
+        qc_thresholds: List of thresholds for each QC metric
 
     Returns:
         Filtered AnnData object
@@ -28,25 +23,37 @@ def filter_adata(adata: AnnData, pct_counts_mt_max: int, doublet_score_max: floa
     """
     
     # Define filters based on QC metrics and doublet scores
-    print("Filter 1: pct_counts_mt_max")
-    keep_mt = adata.obs['pct_counts_mt'] <= pct_counts_mt_max
+    for i in range(len(qc_metrics)):
+        metric = qc_metrics[i]
+        threshold = qc_thresholds[i]
 
-    print("Filter 2: doublet_score_max")
-    keep_doublet = adata.obs['doublet_score'] < doublet_score_max
+        # Ensure metric is comparable numerically
+        metric_vals = pd.to_numeric(adata.obs[metric], errors="coerce")
+        if metric_vals.isna().all():
+            raise ValueError(f"Metric '{metric}' is non-numeric after coercion; cannot apply numeric threshold.")
 
-    print("Filter 3: total_counts_limits")
-    keep_total_counts = (adata.obs['total_counts'] >= total_counts_limits[0]) & (adata.obs['total_counts'] <= total_counts_limits[1])
+        # Apply the filter based on the threshold
+        if '-' in threshold:
+            threshold = [float(x) for x in threshold.split('-')]
+            print(f"Filter {i+1}: {threshold[0]} <= {metric} <= {threshold[1]}")
+            keep_metric = (metric_vals >= threshold[0]) & (metric_vals <= threshold[1])
+        else:
+            threshold = float(threshold)
+            print(f"Filter {i+1}: {metric} <= {threshold}")
+            keep_metric = metric_vals <= threshold
 
-    print("Filter 4: n_genes_by_counts_limits")
-    keep_n_genes_by_counts = (adata.obs['n_genes_by_counts'] >= n_genes_by_counts_limits[0]) & (adata.obs['n_genes_by_counts'] <= n_genes_by_counts_limits[1])
+        # Combine the current filter with the previous filters using logical AND
+        if i == 0:
+            keep_cells = keep_metric
+        else:
+            keep_cells &= keep_metric
 
-    keep_cells = keep_mt & keep_doublet & keep_total_counts & keep_n_genes_by_counts
-
-    # Create a filterered slice of the input adata object using the boolean mask of cells to keep
+    # Create a filtered slice of the input adata object using the boolean mask of cells to keep
     num_keep = keep_cells.sum()
     num_total = len(keep_cells)
     print(f"APPLY FILTER: Keeping {num_keep}/{num_total} cells ({100*num_keep/num_total:.1f}%)")
-    adata_filtered = adata[keep_cells]
+    keep_cells = np.asarray(keep_cells, dtype=bool)
+    adata_filtered = adata[keep_cells].to_memory()
     print(f"Filtered adata has {adata_filtered.n_obs} cells and {adata_filtered.n_vars} genes")
 
     return adata_filtered
@@ -57,10 +64,8 @@ def main(args: argparse.Namespace):
     # Extract arguments
     regions = args.regions.split()
     adata_input_prefix = args.adata_input_prefix
-    pct_counts_mt_max = args.pct_counts_mt_max
-    doublet_score_max = args.doublet_score_max
-    total_counts_limits = args.total_counts_limits
-    n_genes_by_counts_limits = args.n_genes_by_counts_limits
+    qc_metrics = args.metrics.split(", ")
+    qc_thresholds = args.thresholds.split(", ")
     adata_output_prefix = args.adata_output_prefix
 
     # Disable parallel computing
@@ -77,7 +82,7 @@ def main(args: argparse.Namespace):
         print(f"Loaded {adata_fp} with {adata.n_obs} cells and {adata.n_vars} genes")
 
         # Filter adata
-        adata_filtered = filter_adata(adata, pct_counts_mt_max, doublet_score_max, total_counts_limits, n_genes_by_counts_limits)
+        adata_filtered = filter_adata(adata, qc_metrics, qc_thresholds)
 
         # Write the filtered adata to a new file in compressed format
         output_fp = f"{adata_output_prefix}_{region}.h5ad"
@@ -105,30 +110,16 @@ if __name__ == "__main__":
         help="Input file prefix to read AnnData object from",
     )
     parser.add_argument(
-        "--pct-counts-mt-max",
-        type=int,
+        "--metrics",
+        type=str,
         required=True,
-        help="Maximum percentage of mitochondrial gene counts allowed per cell [10]"
+        help="Comma-separated list of QC metrics to compute, e.g., n_genes_by_counts, total_counts, pct_counts_mito, doublet_score"
     )
     parser.add_argument(
-        "--doublet-score-max",
-        type=float,
+        "--thresholds",
+        type=str,
         required=True,
-        help="Maximum doublet detection score threshold [0.2]"
-    )
-    parser.add_argument(
-        "--total-counts-limits",
-        type=int,
-        nargs="+",
-        required=True,
-        help="Minimum and maximum total UMI (unique molecular identifier) counts per cell [100, 100000]"
-    )
-    parser.add_argument(
-        "--n-genes-by-counts-limits",
-        type=int,
-        nargs="+",
-        required=True,
-        help="Minimum and maximum number of genes detected per cell (genes with at least one count) [100, 10000]"
+        help="Comma-separated list of thresholds for each QC metric, e.g., 10, 0.2, [100, 100000], [100, 10000]"
     )
     parser.add_argument(
         "--adata-output-prefix",

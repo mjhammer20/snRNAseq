@@ -96,7 +96,7 @@ rule merge_sample_adatas:
         region_col=REGION_COL,
         sample_col=SAMPLE_COL,
         adata_file_col=ADATA_FILE_COL
-    threads: 12
+    threads: 2
     resources:
         mem_mb=lambda wildcards, input: max(int(total_bytes_largest_region(input.sample_adata_files, REGION_COL) * 10 / (1024 ** 2)), 131072), 
         disk_mb=lambda wildcards, input: max(int(total_bytes_largest_region(input.sample_adata_files, REGION_COL) * 2 / (1024 ** 2)), 10240)
